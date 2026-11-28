@@ -163,7 +163,7 @@ h2.sec:before{content:"";width:10px;height:10px;border-radius:3px;background:var
     <span>PDF أو صورة · بنسحب الملف لهون أو بنضغط للاختيار</span>
     <input type="file" id="file" accept="application/pdf,image/*" hidden>
   </label>
-  <p class="note">الملفات ما بتنرفع لأي سيرفر: كل التعبئة والتوقيع بصيروا داخل المتصفح، والملف الموقّع بنزل على الجهاز وبنقدر نبعته بالواتساب. بآخر كل ملف موقّع في صفحة إثبات فيها اسم الموقّع، الوقت وبصمة الملف الأصلي.</p>
+  <p class="note">التعبئة والتوقيع بصيروا داخل المتصفح. الملف الموقّع بنزل على الجهاز، ونسخة منه بتنحفظ تلقائيًا بدرايف Volunteen. بآخر كل ملف موقّع في صفحة إثبات فيها اسم الموقّع، الوقت وبصمة الملف الأصلي.</p>
 </main>
 
 <!-- SIGN -->
@@ -265,7 +265,7 @@ async function openFile(f){
     if(!/^image\//.test(f.type)){toast('لازم PDF أو صورة');return}
     bytes=await imageToPdf(f);
   }
-  S.fileName=f.name.replace(/\.[^.]+$/,'');
+  S.fileName=f.name.replace(/\.[^.]+$/,'');S.upload=(S.manifest&&S.manifest.upload)||null;
   await startSign({id:'upload',title:S.fileName,lang:'ar',fields:[]},bytes,false);
 }
 async function imageToPdf(f){
@@ -287,7 +287,7 @@ async function openDoc(id,signer,keyStr){
     const key=await docKey(keyStr||d.key);
     if(!d)d=JSON.parse(new TextDecoder().decode(await decryptFile(`docs/${id}.meta.bin`,key)));
     const bytes=await decryptFile(`docs/${id}.bin`,key);
-    S.fileName=d.title;
+    S.fileName=d.title;S.upload=d.upload||(S.manifest&&S.manifest.upload)||null;
     await startSign(d,bytes,signer);
   }catch(e){console.error(e);show('home');toast('الرابط مش صحيح أو المستند انشال')}
 }
@@ -525,7 +525,13 @@ async function buildPdf(who){
   const bytes=await doc.save();
   const d=now;const stamp=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
   const name=`${S.fileName} - موقّع - ${who} - ${stamp}.pdf`.replace(/[\\/:*?"<>|]/g,'');
-  return {blob:new Blob([bytes],{type:'application/pdf'}),name};
+  return {blob:new Blob([bytes],{type:'application/pdf'}),name,hash:orig};
+}
+async function saveToDrive(out,who){
+  const up=S.upload;if(!up||!up.url)return null;
+  const buf=new Uint8Array(await out.blob.arrayBuffer());let s='';for(let i=0;i<buf.length;i+=32768)s+=String.fromCharCode(...buf.subarray(i,i+32768));
+  const r=await fetch(up.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({t:up.t,pdf:btoa(s),name:out.name,doc:S.doc.id==='upload'?'':S.doc.title,signer:who,hash:out.hash})});
+  const j=await r.json();if(!j.ok)throw new Error(j.err);return j;
 }
 async function proofPng(o){
   await Promise.all(['900 40px Tajawal','500 20px Tajawal'].map(f=>document.fonts.load(f).catch(()=>{})));
@@ -544,7 +550,7 @@ async function proofPng(o){
     else{x.fillText(v,W-90,y);y+=46}
     y+=28;x.fillStyle='rgba(18,61,89,.1)';x.fillRect(90,y-40,W-180,2);});
   x.direction='rtl';x.textAlign='right';x.fillStyle='#56718a';x.font='500 24px Tajawal';
-  ['الموقّع قرأ المستند ووافق على التوقيع الإلكتروني عليه.','البصمة بتثبت إنه المستند الأصلي ما تغيّر: أي تغيير بالملف الأصلي بعطي بصمة ثانية.','التوقيع والتعبئة صاروا داخل جهاز الموقّع، بدون رفع الملف لأي سيرفر.'].forEach(t=>{x.fillText('• '+t,W-90,y+20);y+=46});
+  ['الموقّع قرأ المستند ووافق على التوقيع الإلكتروني عليه.','البصمة بتثبت إنه المستند الأصلي ما تغيّر: أي تغيير بالملف الأصلي بعطي بصمة ثانية.','التعبئة والتوقيع صاروا داخل جهاز الموقّع، ونسخة من الملف الموقّع انحفظت عند Volunteen.'].forEach(t=>{x.fillText('• '+t,W-90,y+20);y+=46});
   x.fillStyle='#123D59';x.fillRect(0,H-90,W,90);x.fillStyle='#FCBF01';x.font='800 26px Tajawal';x.fillText('Volunteen',W-90,H-35);
   x.fillStyle='#fff';x.font='500 24px Tajawal';x.textAlign='left';x.direction='ltr';x.fillText('volunteen.site',90,H-35);
   return c.toDataURL('image/png');
@@ -556,13 +562,19 @@ function doneSheet(out,who){
   const file=new File([out.blob],out.name,{type:'application/pdf'});
   const canShare=navigator.canShare&&navigator.canShare({files:[file]});
   const msg=`مرحبا، وقّعت على "${S.doc.title}". الملف الموقّع مرفق. ${who}`;
+  const hasUp=!!(S.upload&&S.upload.url);
   sheet(`<div class="done"><div class="ok">✓</div><h3>الملف موقّع وجاهز</h3><p class="hint">نزل على الجهاز باسم:<br><b style="color:var(--navy)">${esc(out.name)}</b></p>
+    ${hasUp?'<p class="hint" id="upst" style="font-weight:700">☁️ بنحفظ نسخة عند Volunteen...</p>':''}
     <div class="acts">${canShare?'<button class="btn green" id="shr">📤 مشاركة الملف (واتساب وغيره)</button>':''}
     <a class="btn ${canShare?'sec':'green'}" target="_blank" href="https://wa.me/${WA}?text=${encodeURIComponent(msg)}">💬 فتح واتساب Volunteen (منرفق الملف)</a>
     <button class="btn sec" id="again">⬇️ تنزيل مرة ثانية</button>
     <button class="btn sec" data-close>رجوع للمستند</button></div></div>`);
   $('#again').onclick=dl;
   if(canShare)$('#shr').onclick=()=>navigator.share({files:[file],title:out.name,text:msg}).catch(()=>{});
+  if(hasUp){const st=()=>$('#upst');
+    const tryUp=n=>saveToDrive(out,who).then(()=>{if(st()){st().style.color='#1f9d5c';st().textContent='✓ النسخة الموقّعة وصلت لـ Volunteen'}})
+      .catch(e=>{console.error(e);if(n>0)return setTimeout(()=>tryUp(n-1),2500);if(st()){st().style.color='#F45C4E';st().textContent='ما زبط الحفظ التلقائي، بنبعت الملف على الواتساب'}});
+    tryUp(1)}
 }
 
 /* ---------- boot ---------- */
